@@ -1,0 +1,109 @@
+name: parkups-e3
+
+x-cliente: &cliente
+  CENTRAL_HOST: central
+  PYTHONUTF8: "1"
+
+x-depende-central: &depende-central
+  central:
+    condition: service_healthy
+
+x-postgres: &postgres
+  POSTGRES_USER: ${POSTGRES_USER:-parkups}
+  POSTGRES_DB: ${POSTGRES_DB:-parkups}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Primero ejecuta python iniciar.py}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment: *postgres
+    volumes:
+      - datos:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-parkups.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    networks: [parqueo]
+
+  central:
+    build:
+      context: .
+      dockerfile: central/Dockerfile
+    environment:
+      <<: *postgres
+      DB_HOST: db
+      DB_PORT: "5432"
+      BIND_HOST: "0.0.0.0"
+      PORT_TCP: "${PORT_TCP:-5100}"
+      PORT_ADMIN: "${PORT_ADMIN:-5101}"
+      PORT_UDP: "${PORT_UDP:-5200}"
+      PERDIDA: "${PERDIDA:-0}"
+      INACTIVIDAD: "${INACTIVIDAD:-6}"
+      CAP_A: "${CAP_A:-100}"
+      CAP_B: "${CAP_B:-200}"
+      CAP_C: "${CAP_C:-50}"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "central.salud"]
+      interval: 5s
+      timeout: 6s
+      retries: 12
+      start_period: 8s
+    ports:
+      - "${PUBLICAR_EN:-127.0.0.1}:${PORT_ADMIN:-5101}:${PORT_ADMIN:-5101}/tcp"
+      - "${PUBLICAR_EN:-127.0.0.1}:${PORT_UDP:-5200}:${PORT_UDP:-5200}/udp"
+    restart: unless-stopped
+    networks: [parqueo]
+
+  garita:
+    build:
+      context: .
+      dockerfile: garita/Dockerfile
+    environment:
+      <<: *cliente
+      PORT_TCP: "${PORT_TCP:-5100}"
+      PORT_UDP: "${PORT_UDP:-5200}"
+      ZONA: "${ZONA:-B}"
+      TASA: "${TASA:-12}"
+      LATIDO: "${LATIDO:-2}"
+      VER_LATIDOS: "${VER_LATIDOS:-1}"
+    scale: ${GARITAS:-3}
+    depends_on: *depende-central
+    restart: unless-stopped
+    networks: [parqueo]
+
+  panel:
+    build:
+      context: .
+      dockerfile: panel/Dockerfile
+    environment:
+      <<: *cliente
+      PORT_UDP: "${PORT_UDP:-5200}"
+      RENOVAR: "${RENOVAR:-5}"
+    depends_on: *depende-central
+    restart: unless-stopped
+    networks: [parqueo]
+
+  admin:
+    profiles: ["herramientas"]
+    build:
+      context: .
+      dockerfile: admin/Dockerfile
+    environment:
+      <<: *cliente
+      PORT_ADMIN: "${PORT_ADMIN:-5101}"
+    depends_on: *depende-central
+    networks: [parqueo]
+
+networks:
+  parqueo:
+    driver: bridge
+
+volumes:
+  datos:
